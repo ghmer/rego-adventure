@@ -28,13 +28,6 @@ jobs:
           ref: ${{ github.base_ref }}
           path: trusted-base
 
-      - name: Check out PR head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          path: pr-head
-
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -46,47 +39,101 @@ jobs:
         with:
           node-version: '26.13.0'
 
+      # The PR tree is never checked out in this privileged context. The
+      # generators only consume two files from it, which arrive as raw API
+      # payloads pinned to the commit the event named; everything else the
+      # generators read or write is base-branch content.
+      - name: Stage the PR's manifest inputs (data, not code)
+        working-directory: trusted-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::this bot only heals same-repo branches; $HEAD_REPO is a fork"
+            exit 1
+          fi
+          staging=../staging/frontend/adventure
+          mkdir -p "$staging"
+          gh api "repos/$HEAD_REPO/contents/frontend/adventure/package.json?ref=$HEAD_SHA" \
+            -H "Accept: application/vnd.github.raw" > "$staging/package.json"
+          gh api "repos/$HEAD_REPO/contents/frontend/adventure/package-lock.json?ref=$HEAD_SHA" \
+            -H "Accept: application/vnd.github.raw" > "$staging/package-lock.json"
+          cp frontend/adventure/index.html "$staging/index.html"
+
       - name: Refresh the lockfile
-        working-directory: pr-head/frontend/adventure
+        working-directory: staging/frontend/adventure
         run: npm install --package-lock-only --ignore-scripts
 
       # The generators run from the trusted-base checkout, inside the
-      # module context that `go run ./cmd/...` resolves against. The PR
-      # head is a sibling checkout under the same workspace, so every path
-      # reaching across stays outside that module: package-path `go run`
-      # from the target checkout fails with "outside main module or its
-      # selected dependencies", which silently broke this bot for every
-      # Dependabot PR after the vendoring rehaul. The -pkg and -manifest
-      # flags are plain paths both programs resolve against their own
-      # working directory, so ../pr-head/... reaches the intended tree and
-      # the generated files land inside it.
+      # module context that `go run ./cmd/...` resolves against. The staged
+      # manifest lives in a sibling directory, so every path reaching over
+      # stays outside that module: package-path `go run` from the target
+      # checkout fails with "outside main module or its selected
+      # dependencies", which silently broke this bot for every Dependabot
+      # PR after the vendoring rehaul. The -pkg and -manifest flags are
+      # plain paths both programs resolve against their own working
+      # directory, so ../staging/... reaches the staged tree, where the
+      # generated manifest and import map land alongside a copy of the
+      # branch's index.html.
       - name: Refresh the vendored libraries and the import map
         working-directory: trusted-base
         run: |
-          go run ./cmd/vendorgen -pkg ../pr-head/frontend/adventure/package.json
+          go run ./cmd/vendorgen -pkg ../staging/frontend/adventure/package.json
           go run ./cmd/importmapgen \
-            -pkgPath ../pr-head/frontend/adventure/package.json \
-            -indexPath ../pr-head/frontend/adventure/index.html \
-            -manifest ../pr-head/frontend/adventure/vendor/manifest.json
+            -pkgPath ../staging/frontend/adventure/package.json \
+            -indexPath ../staging/frontend/adventure/index.html \
+            -manifest ../staging/frontend/adventure/vendor/manifest.json
 
-      - name: Commit and push if changed
-        working-directory: pr-head
+      # Build and attach the commit with the git data API, so the branch is
+      # updated without ever materializing or fetching the PR's tree. Only
+      # the text contract can drift: the lockfile (if npm's refresh moved
+      # it), the vendoring contract, and the import map. The vendored files
+      # themselves are gitignored and stay out of the commit.
+      - name: Push the regenerated contract onto the branch
+        working-directory: trusted-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # package.json carries the PR version, so only the generated
-          # text files can drift: lockfile refresh, vendoring contract,
-          # import map. The vendored files themselves are gitignored —
-          # this commit stays text-only.
-          if git diff --quiet -- frontend/adventure; then
+          repo="repos/$GITHUB_REPOSITORY"
+          staging=../staging/frontend/adventure
+          base_tree=$(gh api "$repo/git/commits/$HEAD_SHA" --jq .tree.sha)
+
+          entries="$(mktemp)"
+          echo "[" > "$entries"
+          first=1
+          for path in package-lock.json vendor/manifest.json index.html; do
+            if cmp -s "$staging/$path" "frontend/adventure/$path"; then
+              continue
+            fi
+            if [ "$first" = 0 ]; then
+              echo "," >> "$entries"
+            fi
+            first=0
+            blob=$(jq -Rs '{content: ., encoding: "base64"}' "$staging/$path" \
+              | gh api -X POST "$repo/git/blobs" --input - --jq .sha)
+            printf '{"path":"frontend/adventure/%s","mode":"100644","type":"blob","sha":"%s"}' \
+              "$path" "$blob" >> "$entries"
+          done
+          echo "]" >> "$entries"
+
+          if [ "$first" = 1 ]; then
             echo "No changes to the imported surface"
             exit 0
           fi
 
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git add frontend/adventure
-          git commit -m "chore: update index.html and the vendoring contract"
-          git push
+          tree=$(jq --arg base "$base_tree" '{base_tree: $base, tree: .}' "$entries" \
+            | gh api -X POST "$repo/git/trees" --input - --jq .sha)
+          commit=$(jq -n --arg m "chore: update index.html and the vendoring contract" \
+                        --arg t "$tree" --arg p "$HEAD_SHA" \
+                        '{message: $m, tree: $t, parents: [$p]}' \
+            | gh api -X POST "$repo/git/commits" --input - --jq .sha)
+          ref_path=$(jq -rn --arg v "refs/heads/$HEAD_REF" '$v | @uri')
+          patch=$(jq -n --arg c "$commit" '{sha: $c, force: false}')
+          gh api -X PATCH "$repo/git/refs/$ref_path" --input "$patch" --jq .object.sha
 
       - name: Comment on the PR when the bot fails
         if: failure()
@@ -108,8 +155,7 @@ jobs:
           `npm install --package-lock-only --ignore-scripts`,
           `go run ./cmd/vendorgen` and
           `go run ./cmd/importmapgen -manifest frontend/adventure/vendor/manifest.json`
-          in a checkout of it, committing, and pushing, or by running
-          `@dependabot rebase` once the `update-importmap` workflow is fixed.
-          Do not merge while those checks fail.
+          in a checkout of it, then commit and push. Do not merge while
+          those checks fail.
           EOF
           gh pr comment "$PR_NUMBER" --body-file body.md
