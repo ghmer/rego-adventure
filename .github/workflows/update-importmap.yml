@@ -18,7 +18,11 @@ concurrency:
 
 jobs:
   importmap:
-    if: github.actor == 'dependabot[bot]'
+    # Any same-repo actor may trigger the bot: it never checks out or
+    # executes the PR tree (the generators consume two API-staged manifest
+    # files as data), so Dependabot's actor gate is no longer the security
+    # boundary that a privileged PR-head checkout was.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
 
     steps:
