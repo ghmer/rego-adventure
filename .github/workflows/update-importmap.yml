@@ -5,21 +5,6 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "frontend/adventure/package.json"
-  # Manual healing for a branch the bot cannot reach — a failed or
-  # startup-failed bot run cannot be re-run from the UI, and Dependabot
-  # only re-fires the bot on its next action. The healed branch is a
-  # same-repo ref the dispatcher (who needs write access to get here)
-  # supplies by name.
-  workflow_dispatch:
-    inputs:
-      head-ref:
-        description: "Same-repo branch to regenerate (default: main)"
-        required: false
-        default: "main"
-      pr-number:
-        description: "PR number to comment on when the run fails (optional)"
-        required: false
-        default: ""
 
 permissions:
   contents: write
@@ -28,14 +13,10 @@ permissions:
 # Two Dependabot PRs racing on `git push` would fail or interleave commits;
 # synchronize events supersede each other, so cancel rather than queue.
 concurrency:
-  group: importmap-${{ github.event.pull_request.head.ref || inputs.head-ref }}
+  group: importmap-${{ github.event.pull_request.head.ref }}
   cancel-in-progress: true
 
 jobs:
-  # The dependabot[bot] gate is the security mitigation that lets this
-  # privileged workflow check out the PR head at all (CodeQL: untrusted
-  # checkout in a privileged context). Do not widen the gate or share the
-  # job with another trigger; manual healing lives in its own job below.
   importmap:
     if: github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
@@ -123,90 +104,12 @@ jobs:
           Failing run:
           ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-          Heal this branch with a manual run of this workflow
-          (`head-ref`), or regenerate locally with
-          `go run ./cmd/vendorgen && go run ./cmd/importmapgen -manifest frontend/adventure/vendor/manifest.json`,
-          then run `@dependabot rebase`. Do not merge while those checks fail.
-          EOF
-          gh pr comment "$PR_NUMBER" --body-file body.md
-
-  # The same healing, run by hand against a same-repo branch. It must stay
-  # clear of the untrusted checkout above: the branch name comes from the
-  # dispatcher, who needs write access to reach this job at all, and is
-  # fetched with plain git and materialized as a sibling worktree in the
-  # same layout the bot job uses. Keep this regenerate block in lockstep
-  # with the bot job above.
-  importmap-manual:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out the generators
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          path: trusted-base
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.3"
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '26.13.0'
-
-      - name: Materialize the branch to heal as a sibling worktree
-        working-directory: trusted-base
-        env:
-          HEAD_REF: ${{ inputs.head-ref }}
-        run: |
-          git fetch origin "refs/heads/$HEAD_REF:refs/remotes/manual"
-          git worktree add ../pr-head refs/remotes/manual
-
-      - name: Refresh the lockfile
-        working-directory: pr-head/frontend/adventure
-        run: npm install --package-lock-only --ignore-scripts
-
-      - name: Refresh the vendored libraries and the import map
-        working-directory: trusted-base
-        run: |
-          go run ./cmd/vendorgen -pkg ../pr-head/frontend/adventure/package.json
-          go run ./cmd/importmapgen \
-            -pkgPath ../pr-head/frontend/adventure/package.json \
-            -indexPath ../pr-head/frontend/adventure/index.html \
-            -manifest ../pr-head/frontend/adventure/vendor/manifest.json
-
-      - name: Commit and push if changed
-        working-directory: pr-head
-        env:
-          HEAD_REF: ${{ inputs.head-ref }}
-        run: |
-          if git diff --quiet -- frontend/adventure; then
-            echo "No changes to the imported surface"
-            exit 0
-          fi
-
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git add frontend/adventure
-          git commit -m "chore: update index.html and the vendoring contract"
-          git push origin "HEAD:refs/heads/$HEAD_REF"
-
-      - name: Comment on the PR when the run fails
-        if: failure() && inputs.pr-number != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr-number }}
-        run: |
-          cat <<'EOF' > body.md
-          The manual importmap run failed, so **the vendoring contract was
-          not regenerated** — the branch still keeps the lockfile,
-          `vendor/manifest.json` and `index.html` out of sync.
-
-          Failing run:
-          ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          Heal this branch by regenerating locally with
+          `npm install --package-lock-only --ignore-scripts`,
+          `go run ./cmd/vendorgen` and
+          `go run ./cmd/importmapgen -manifest frontend/adventure/vendor/manifest.json`
+          in a checkout of it, committing, and pushing, or by running
+          `@dependabot rebase` once the `update-importmap` workflow is fixed.
+          Do not merge while those checks fail.
           EOF
           gh pr comment "$PR_NUMBER" --body-file body.md
