@@ -14,12 +14,16 @@ on:
       - "frontend/adventure/**"
       - "docu/quest-editor/**"
       - "docu/qa/**"
+      - "cmd/vendorgen/**"
+      - "cmd/importmapgen/**"
       - ".github/workflows/frontend-ci.yml"
   pull_request:
     paths:
       - "frontend/adventure/**"
       - "docu/quest-editor/**"
       - "docu/qa/**"
+      - "cmd/vendorgen/**"
+      - "cmd/importmapgen/**"
       - ".github/workflows/frontend-ci.yml"
 
 permissions:
@@ -122,6 +126,62 @@ jobs:
             git diff -- frontend/adventure/vendor/manifest.json frontend/adventure/index.html | head -200
             exit 1
           fi
+
+  importmap-bot-replay:
+    runs-on: ubuntu-latest
+    name: Replay the importmap bot invocation
+    steps:
+      - name: Check out the bot's trusted base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted-base
+
+      - name: Check out the bot's head checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr-head
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.3"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.0'
+
+      # The update-importmap bot is what regenerates the vendoring contract
+      # on Dependabot PRs, and Dependabot PRs are the only runs it ever
+      # gets (its dependabot[bot] gate skips every other trigger). A
+      # regression in its invocation shape therefore survives review
+      # undetected — which is exactly how moving vendorgen into a `go run`
+      # of a sibling checkout broke it with "directory ... outside main
+      # module or its selected dependencies" on the first Dependabot bump
+      # after the rehaul, and nothing else ever noticed. This job replays
+      # the bot's generator invocation — a trusted-base checkout with the
+      # generator side staged as a sibling tree, the generators run from
+      # trusted-base, every flag path reaching across — so the shape keeps
+      # working between Dependabot runs.
+      - name: Refresh the lockfile
+        working-directory: pr-head/frontend/adventure
+        run: npm install --package-lock-only --ignore-scripts
+
+      - name: Run the bot's generators with the bot's invocation shape
+        working-directory: trusted-base
+        run: |
+          go run ./cmd/vendorgen -pkg ../pr-head/frontend/adventure/package.json
+          go run ./cmd/importmapgen \
+            -pkgPath ../pr-head/frontend/adventure/package.json \
+            -indexPath ../pr-head/frontend/adventure/index.html \
+            -manifest ../pr-head/frontend/adventure/vendor/manifest.json
+
+      # Both checkouts hold the same ref, so the generators must leave the
+      # head checkout byte-identical here; if they do not, the bot would
+      # keep regenerating the contract differently from what a same-ref
+      # tree expects and drift would be pushed onto Dependabot branches.
+      - name: Expect the head checkout unchanged
+        run: git -C pr-head diff --exit-code -- frontend/adventure
 
   browser-qa:
     runs-on: ubuntu-latest
