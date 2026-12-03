@@ -24,7 +24,7 @@
       ]
     },
     "dompurify": {
-      "dir": "dompurify@3.4.18",
+      "dir": "dompurify@3.5.0",
       "entry": "dist/purify.es.mjs",
       "files": [
         "LICENSE",
@@ -54,7 +54,7 @@
       ]
     },
     "marked": {
-      "dir": "marked@18.2.1",
+      "dir": "marked@18.3.0",
       "entry": "lib/marked.esm.js",
       "files": [
         "LICENSE",
