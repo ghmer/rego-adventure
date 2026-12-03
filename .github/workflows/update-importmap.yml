@@ -5,19 +5,19 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "frontend/adventure/package.json"
-  # Manual retrigger: a Dependabot branch whose bot run ended in a
-  # startup_failure or an infra hiccup cannot be re-run from the UI, and
-  # the next automatic attempt would wait for Dependabot's next weekly
-  # action. Pass head-ref (and pr-number, for the failure comment below)
-  # to heal an existing PR, or nothing to regenerate main.
+  # Manual healing for a branch the bot cannot reach — a failed or
+  # startup-failed bot run cannot be re-run from the UI, and Dependabot
+  # only re-fires the bot on its next action. The healed branch is a
+  # same-repo ref the dispatcher (who needs write access to get here)
+  # supplies by name.
   workflow_dispatch:
     inputs:
       head-ref:
-        description: "Branch to regenerate (empty: main)"
+        description: "Same-repo branch to regenerate (default: main)"
         required: false
-        default: ""
+        default: "main"
       pr-number:
-        description: "PR to comment on when the run fails (optional)"
+        description: "PR number to comment on when the run fails (optional)"
         required: false
         default: ""
 
@@ -33,25 +33,23 @@ concurrency:
 
 jobs:
   importmap:
-    if: github.event_name == 'workflow_dispatch' || github.actor == 'dependabot[bot]'
+    # One job serves both events. The untrusted PR head is never handed to
+    # actions/checkout in this privileged context: it arrives as build data
+    # through a plain git fetch and worktree, pinned to the exact commit
+    # the event named, and only from a same-repo branch (Dependabot PRs and
+    # manual-input branches both end up under ../pr-head with the same
+    # sibling layout, so the generators run one invocation for either).
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out Trusted Code
+      - name: Check out the generators
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The generators come from the base branch; a pull request must
-          # never run its own checkout as the toolchain with
-          # contents:write.
-          ref: ${{ github.base_ref || 'main' }}
+          # The generators come from the base branch (PRs) or the
+          # dispatcher's branch (manual runs) — never from the pull
+          # request itself.
+          ref: ${{ github.base_ref || inputs.head-ref || 'main' }}
           path: trusted-base
-
-      - name: Check out PR head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.ref || inputs.head-ref || 'main' }}
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          path: pr-head
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -64,20 +62,41 @@ jobs:
         with:
           node-version: '26.13.0'
 
+      - name: Materialize the branch to heal as a sibling worktree
+        working-directory: trusted-base
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref || inputs.head-ref || 'main' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::this bot only heals same-repo branches; $HEAD_REPO is a fork"
+            exit 1
+          fi
+          git fetch origin "refs/heads/$HEAD_REF:refs/remotes/manual"
+          if [ -n "$HEAD_SHA" ]; then
+            actual=$(git rev-parse refs/remotes/manual)
+            if [ "$actual" != "$HEAD_SHA" ]; then
+              echo "::error::the branch tip ($actual) moved away from the commit the event named ($HEAD_SHA); refusing to heal the wrong tree"
+              exit 1
+            fi
+          fi
+          git worktree add ../pr-head refs/remotes/manual
+
       - name: Refresh the lockfile
         working-directory: pr-head/frontend/adventure
         run: npm install --package-lock-only --ignore-scripts
 
       # The generators run from the trusted-base checkout, inside the
-      # module context that `go run ./cmd/...` resolves against. The PR
-      # head is a sibling checkout under the same workspace, so every path
-      # reaching across stays outside that module: running this from
-      # pr-head with a package-path `go run` fails with "outside main
-      # module or its selected dependencies", which silently broke this
-      # bot for every Dependabot PR after the vendoring rehaul. The -pkg
-      # and -manifest flags are plain paths both programs resolve against
-      # their own working directory, so ../pr-head/... reaches the intended
-      # tree and the generated files land inside it.
+      # module context that `go run ./cmd/...` resolves against. The work
+      # tree is a sibling checkout under the same workspace, so every path
+      # reaching across stays outside that module: package-path `go run`
+      # from the target checkout fails with "outside main module or its
+      # selected dependencies", which silently broke this bot for every
+      # Dependabot PR after the vendoring rehaul. The -pkg and -manifest
+      # flags are plain paths both programs resolve against their own
+      # working directory, so ../pr-head/... reaches the intended tree and
+      # the generated files land inside it.
       - name: Refresh the vendored libraries and the import map
         working-directory: trusted-base
         run: |
@@ -89,6 +108,8 @@ jobs:
 
       - name: Commit and push if changed
         working-directory: pr-head
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref || inputs.head-ref || 'main' }}
         run: |
           # package.json carries the PR version, so only the generated
           # text files can drift: lockfile refresh, vendoring contract,
@@ -104,12 +125,13 @@ jobs:
 
           git add frontend/adventure
           git commit -m "chore: update index.html and the vendoring contract"
-          git push
+          git push origin "HEAD:refs/heads/$HEAD_REF"
 
-      - name: Comment on the PR when the bot fails
-        if: failure() && github.event_name == 'pull_request_target'
+      - name: Comment on the PR when the run fails
+        if: failure() && github.event.pull_request.number != null
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           cat <<'EOF' > body.md
           The importmap bot failed, so **the vendoring contract was not
@@ -121,9 +143,9 @@ jobs:
           Failing run:
           ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-          Fix or re-trigger the `update-importmap` workflow (workflow
-          dispatch with `head-ref`), or regenerate manually with
+          Heal this branch with a manual run of this workflow
+          (`head-ref`), or regenerate locally with
           `go run ./cmd/vendorgen && go run ./cmd/importmapgen -manifest frontend/adventure/vendor/manifest.json`,
           then run `@dependabot rebase`. Do not merge while those checks fail.
           EOF
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file body.md
+          gh pr comment "$PR_NUMBER" --body-file body.md
