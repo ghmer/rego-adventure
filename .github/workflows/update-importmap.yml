@@ -106,14 +106,20 @@ jobs:
           echo "[" > "$entries"
           first=1
           for path in package-lock.json vendor/manifest.json index.html; do
-            if cmp -s "$staging/$path" "frontend/adventure/$path"; then
+            # Skip when the branch already holds the regenerated content:
+            # the bot re-runs on every synchronize and must not stack
+            # redundant commits.
+            current=$(gh api "$repo/contents/frontend/adventure/$path?ref=$HEAD_SHA" --jq .sha)
+            mine=$(git hash-object "$staging/$path")
+            if [ "$mine" = "$current" ]; then
               continue
             fi
             if [ "$first" = 0 ]; then
               echo "," >> "$entries"
             fi
             first=0
-            blob=$(jq -Rs '{content: ., encoding: "base64"}' "$staging/$path" \
+            blob=$(base64 < "$staging/$path" | tr -d "\n" \
+              | jq -Rs '{content: ., encoding: "base64"}' \
               | gh api -X POST "$repo/git/blobs" --input - --jq .sha)
             printf '{"path":"frontend/adventure/%s","mode":"100644","type":"blob","sha":"%s"}' \
               "$path" "$blob" >> "$entries"
@@ -131,9 +137,10 @@ jobs:
                         --arg t "$tree" --arg p "$HEAD_SHA" \
                         '{message: $m, tree: $t, parents: [$p]}' \
             | gh api -X POST "$repo/git/commits" --input - --jq .sha)
-          ref_path=$(jq -rn --arg v "refs/heads/$HEAD_REF" '$v | @uri')
+          ref_path=$(jq -rn --arg v "heads/$HEAD_REF" '$v | @uri')
           patch=$(jq -n --arg c "$commit" '{sha: $c, force: false}')
-          gh api -X PATCH "$repo/git/refs/$ref_path" --input "$patch" --jq .object.sha
+          printf '%s\n' "$patch" | gh api -X PATCH "$repo/git/refs/$ref_path" \
+            --input - --jq .object.sha
 
       - name: Comment on the PR when the bot fails
         if: failure()

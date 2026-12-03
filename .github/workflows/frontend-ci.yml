@@ -159,9 +159,10 @@ jobs:
       # of a sibling checkout broke it with "directory ... outside main
       # module or its selected dependencies" on the first Dependabot bump
       # after the rehaul, and nothing else ever noticed. This job replays
-      # the bot's exact invocation — two sibling checkouts, the generators
-      # run from trusted-base, every flag path reaching across — so the
-      # shape keeps working between Dependabot runs.
+      # the bot's generator invocation — a trusted-base checkout with the
+      # generator side staged as a sibling tree, the generators run from
+      # trusted-base, every flag path reaching across — so the shape keeps
+      # working between Dependabot runs.
       - name: Refresh the lockfile
         working-directory: pr-head/frontend/adventure
         run: npm install --package-lock-only --ignore-scripts
