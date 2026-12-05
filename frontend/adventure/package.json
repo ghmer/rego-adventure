@@ -23,11 +23,11 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "eslint": "10.15.0",
-    "globals": "17.14.0",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
     "happy-dom": "21.0.4",
-    "playwright": "1.65.1",
-    "vitest": "5.1.1"
+    "playwright": "1.65.2",
+    "vitest": "5.1.2"
   },
   "repository": {
     "type": "git",
