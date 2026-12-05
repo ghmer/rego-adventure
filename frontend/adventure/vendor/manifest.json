@@ -54,7 +54,7 @@
       ]
     },
     "marked": {
-      "dir": "marked@18.3.0",
+      "dir": "marked@18.4.0",
       "entry": "lib/marked.esm.js",
       "files": [
         "LICENSE",
