@@ -6,8 +6,8 @@ require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/gin-contrib/cors v1.7.11
 	github.com/gin-gonic/gin v1.12.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/open-policy-agent/opa v1.22.4
+	github.com/golang-jwt/jwt/v5 v5.4.0
+	github.com/open-policy-agent/opa v1.23.0
 )
 
 require (
@@ -32,7 +32,6 @@ require (
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
-	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect
