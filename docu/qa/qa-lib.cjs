@@ -37,7 +37,9 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 // and pinned by the committed lockfile with it. The harness still resolves
 // whatever copy is installed on the machine: each place it may live is
 // tried in turn.
-const PLAYWRIGHT_VERSION = '1.65.1';
+const PLAYWRIGHT_VERSION =
+    require(path.join(repoRoot, 'frontend', 'adventure', 'package.json'))
+        .devDependencies.playwright;
 
 function playwrightCandidates() {
     const direct = [
