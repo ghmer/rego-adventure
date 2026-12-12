@@ -39,7 +39,7 @@ ARG TARGETOS TARGETARCH
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-s -w" -trimpath -o bin/rego-adventure .
 
 # Final stage
-FROM alpine:3.24
+FROM alpine:3.25
 
 WORKDIR /app
 
