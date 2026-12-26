@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/gin-contrib/cors v1.7.11
+	github.com/gin-contrib/cors v1.7.12
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/open-policy-agent/opa v1.23.3
